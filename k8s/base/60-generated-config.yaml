@@ -59,6 +59,11 @@ data:
       server {
         listen 8080;
 
+        location = / {
+          default_type application/json;
+          return 200 '{"status":"ok","service":"Aurevia payments API","health":"http://localhost:8080/healthz","payments":"POST http://localhost:8080/v1/payments"}';
+        }
+
         location = /healthz { access_log off; return 200 '{"status":"ok"}'; add_header Content-Type application/json; }
 
         location /v1/ {
