@@ -1,0 +1,123 @@
+# Prometheus Operator CRs (install kube-prometheus-stack first; see k8s/README.md).
+# The operator watches these, generates the Prometheus config, and manages Prometheus + Alertmanager.
+# Each relabeling pins the `job` label so the shipped alert rules (job="payments", job="postgres", ...) match.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: payments
+  namespace: aurevia
+  labels: { release: kps, team: payments }
+spec:
+  selector: { matchLabels: { app: payments } }
+  endpoints:
+    - port: http
+      interval: 15s
+      relabelings: [{ targetLabel: job, replacement: payments }]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: fraud
+  namespace: aurevia
+  labels: { release: kps, team: payments }
+spec:
+  selector: { matchLabels: { app: fraud } }
+  endpoints:
+    - port: http
+      interval: 15s
+      relabelings: [{ targetLabel: job, replacement: fraud }]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ledger
+  namespace: aurevia
+  labels: { release: kps, team: payments }
+spec:
+  selector: { matchLabels: { app: ledger } }
+  endpoints:
+    - port: http
+      interval: 15s
+      relabelings: [{ targetLabel: job, replacement: ledger }]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: postgres
+  namespace: aurevia
+  labels: { release: kps, team: platform }
+spec:
+  selector: { matchLabels: { app: postgres } }
+  endpoints:
+    - port: metrics
+      interval: 30s
+      relabelings: [{ targetLabel: job, replacement: postgres }]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: redis
+  namespace: aurevia
+  labels: { release: kps, team: platform }
+spec:
+  selector: { matchLabels: { app: redis } }
+  endpoints:
+    - port: metrics
+      interval: 30s
+      relabelings: [{ targetLabel: job, replacement: redis }]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nginx
+  namespace: aurevia
+  labels: { release: kps, team: platform }
+spec:
+  selector: { matchLabels: { app: gateway } }
+  endpoints:
+    - port: metrics
+      interval: 30s
+      relabelings: [{ targetLabel: job, replacement: nginx }]
+---
+# Pod-level scrape (PodMonitor) for the ledger workers: one series per pod, not per Service.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ledger-pods
+  namespace: aurevia
+  labels: { release: kps, team: payments }
+spec:
+  selector: { matchLabels: { app: ledger } }
+  podMetricsEndpoints:
+    - port: http
+      interval: 15s
+      relabelings: [{ targetLabel: job, replacement: ledger-pods }]
+---
+# Alert routing as code (matches alertmanager/alertmanager.yml).
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: aurevia-routing
+  namespace: aurevia
+  labels: { release: kps }
+spec:
+  route:
+    receiver: ticket-queue
+    groupBy: [alertname, team]
+    groupWait: 30s
+    groupInterval: 5m
+    repeatInterval: 2h
+    routes:
+      - receiver: oncall-pager
+        matchers:
+          - { name: severity, value: "page|critical", matchType: "=~" }
+      - receiver: team-chat
+        matchers:
+          - { name: severity, value: warning }
+  receivers:
+    - name: oncall-pager
+      webhookConfigs: [{ url: "http://alert-sink.aurevia.svc:5001/alert/pager", sendResolved: true }]
+    - name: team-chat
+      webhookConfigs: [{ url: "http://alert-sink.aurevia.svc:5001/alert/chat", sendResolved: true }]
+    - name: ticket-queue
+      webhookConfigs: [{ url: "http://alert-sink.aurevia.svc:5001/alert/ticket", sendResolved: true }]

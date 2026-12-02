@@ -1,0 +1,198 @@
+groups:
+  # ---------------------------------------------------------------- pipeline health
+  - name: meta
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels: { severity: none, team: platform }
+        annotations:
+          summary: "Alerting pipeline heartbeat (always firing)"
+      - alert: PrometheusRuleEvaluationFailing
+        expr: increase(prometheus_rule_evaluation_failures_total[5m]) > 0
+        for: 5m
+        labels: { severity: warning, team: platform }
+        annotations:
+          summary: "Prometheus is failing to evaluate rules"
+          runbook_url: "docs/runbooks.md#prometheusruleevaluationfailing"
+      - alert: AlertmanagerNotificationsFailing
+        expr: increase(alertmanager_notifications_failed_total[5m]) > 0
+        for: 5m
+        labels: { severity: critical, team: platform }
+        annotations:
+          summary: "Alertmanager cannot deliver notifications on {{ $labels.integration }}"
+          runbook_url: "docs/runbooks.md#alertmanagernotificationsfailing"
+
+  # ---------------------------------------------------------------- availability
+  - name: availability
+    rules:
+      - alert: InstanceDown
+        expr: up{job=~"payments|fraud|ledger|postgres|redis|nginx"} == 0
+        for: 1m
+        labels: { severity: critical, team: payments }
+        annotations:
+          summary: "{{ $labels.job }} instance {{ $labels.instance }} is down"
+          runbook_url: "docs/runbooks.md#instancedown"
+      - alert: ProbeFailed
+        expr: probe_success{job="blackbox-http"} == 0
+        for: 1m
+        labels: { severity: critical, team: payments }
+        annotations:
+          summary: "Synthetic probe to {{ $labels.instance }} is failing"
+          runbook_url: "docs/runbooks.md#probefailed"
+      - alert: PaymentsHighErrorRate
+        expr: |
+          sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[2m]))
+          / sum(rate(http_requests_total{job="payments",route="/v1/payments"}[2m])) > 0.05
+        for: 1m
+        labels: { severity: warning, team: payments }
+        annotations:
+          summary: "payments 5xx ratio above 5% for 1m"
+          runbook_url: "docs/runbooks.md#paymentshigherrorrate"
+
+  # ---------------------------------------------------------------- SLO burn rates (multi-window, multi-burn-rate)
+  - name: slo_burn_rate
+    rules:
+      - alert: PaymentsAvailabilityFastBurn
+        expr: |
+          slo:payments_availability:error_ratio_rate5m > (14.4 * 0.001)
+          and slo:payments_availability:error_ratio_rate1h > (14.4 * 0.001)
+        for: 2m
+        labels: { severity: page, team: payments, slo: payments-availability }
+        annotations:
+          summary: "Availability SLO (99.9%) burning 14.4x too fast: 2% of the monthly budget gone in 1h"
+          runbook_url: "docs/runbooks.md#sloburn"
+      - alert: PaymentsAvailabilitySlowBurn
+        expr: |
+          slo:payments_availability:error_ratio_rate30m > (6 * 0.001)
+          and slo:payments_availability:error_ratio_rate6h > (6 * 0.001)
+        for: 15m
+        labels: { severity: ticket, team: payments, slo: payments-availability }
+        annotations:
+          summary: "Availability SLO (99.9%) burning 6x too fast: 5% of the monthly budget gone in 6h"
+          runbook_url: "docs/runbooks.md#sloburn"
+      - alert: PaymentsLatencyFastBurn
+        expr: |
+          slo:payments_latency:slow_ratio_rate5m > (14.4 * 0.01)
+          and slo:payments_latency:slow_ratio_rate1h > (14.4 * 0.01)
+        for: 2m
+        labels: { severity: page, team: payments, slo: payments-latency }
+        annotations:
+          summary: "Latency SLO (99% under 500ms) burning 14.4x too fast"
+          runbook_url: "docs/runbooks.md#sloburn"
+      - alert: PaymentsLatencySlowBurn
+        expr: |
+          slo:payments_latency:slow_ratio_rate30m > (6 * 0.01)
+          and slo:payments_latency:slow_ratio_rate6h > (6 * 0.01)
+        for: 15m
+        labels: { severity: ticket, team: payments, slo: payments-latency }
+        annotations:
+          summary: "Latency SLO (99% under 500ms) burning 6x too fast"
+          runbook_url: "docs/runbooks.md#sloburn"
+
+  # ---------------------------------------------------------------- business / product health
+  - name: business
+    rules:
+      - alert: PaymentApprovalRateLow
+        expr: |
+          (sum(rate(payments_total{job="payments",status="approved"}[10m]))
+            / sum(rate(payments_total{job="payments",status=~"approved|declined"}[10m])) < 0.85)
+          and on() (sum(rate(payments_total{job="payments",status=~"approved|declined"}[10m])) > 0.05)
+        for: 10m
+        labels: { severity: warning, team: payments }
+        annotations:
+          summary: "Payment approval rate below 85% for 10m (fraud rules too aggressive or bad traffic)"
+          runbook_url: "docs/runbooks.md#paymentapprovalratelow"
+      - alert: PaymentTrafficDrop
+        expr: sum(rate(payments_total{job="payments"}[5m])) < 0.05
+        for: 5m
+        labels: { severity: warning, team: payments }
+        annotations:
+          summary: "Almost no payments are being processed (traffic drop or upstream outage)"
+          runbook_url: "docs/runbooks.md#paymenttrafficdrop"
+      - alert: LedgerLagHigh
+        expr: ledger_queue_depth{job="ledger"} > 100
+        for: 2m
+        labels: { severity: warning, team: payments }
+        annotations:
+          summary: "Ledger consumer lag above 100 events (money movements not yet booked)"
+          runbook_url: "docs/runbooks.md#ledgerlaghigh"
+      - alert: LedgerStalled
+        expr: |
+          sum(rate(ledger_events_processed_total{job="ledger"}[5m])) == 0
+          and on() (ledger_queue_depth{job="ledger"} > 0)
+        for: 5m
+        labels: { severity: critical, team: payments }
+        annotations:
+          summary: "Ledger worker is not processing events although the queue is not empty"
+          runbook_url: "docs/runbooks.md#ledgerstalled"
+      - alert: DependencyErrors
+        expr: sum by (dep) (rate(dependency_errors_total{job="payments"}[5m])) > 0.1
+        for: 2m
+        labels: { severity: warning, team: payments }
+        annotations:
+          summary: "payments sees errors calling {{ $labels.dep }}"
+          runbook_url: "docs/runbooks.md#dependencyerrors"
+      - alert: FraudServiceSlow
+        expr: aurevia:dependency_p95_seconds:5m{dep="fraud"} > 0.3
+        for: 3m
+        labels: { severity: warning, team: payments }
+        annotations:
+          summary: "fraud service p95 latency above 300ms"
+          runbook_url: "docs/runbooks.md#fraudserviceslow"
+
+  # ---------------------------------------------------------------- data stores
+  - name: datastores
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels: { severity: critical, team: platform }
+        annotations:
+          summary: "PostgreSQL is unreachable"
+          runbook_url: "docs/runbooks.md#postgresdown"
+      - alert: PostgresConnectionsHigh
+        expr: sum(pg_stat_activity_count) / max(pg_settings_max_connections) > 0.8
+        for: 5m
+        labels: { severity: warning, team: platform }
+        annotations:
+          summary: "PostgreSQL connection usage above 80%"
+          runbook_url: "docs/runbooks.md#postgresconnectionshigh"
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels: { severity: critical, team: platform }
+        annotations:
+          summary: "Redis is unreachable"
+          runbook_url: "docs/runbooks.md#redisdown"
+
+  # ---------------------------------------------------------------- infrastructure
+  - name: infra
+    rules:
+      - alert: HostHighCPU
+        expr: 100 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100 > 90
+        for: 5m
+        labels: { severity: warning, team: platform }
+        annotations:
+          summary: "CPU above 90% on {{ $labels.instance }}"
+          runbook_url: "docs/runbooks.md#hosthighcpu"
+      - alert: HostHighMemory
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 90
+        for: 5m
+        labels: { severity: warning, team: platform }
+        annotations:
+          summary: "Memory above 90% on {{ $labels.instance }}"
+          runbook_url: "docs/runbooks.md#hosthighmemory"
+      - alert: HostDiskFillingUp
+        expr: predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}[1h], 4 * 3600) < 0
+        for: 10m
+        labels: { severity: ticket, team: platform }
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} fills within 4h"
+          runbook_url: "docs/runbooks.md#hostdiskfillingup"
+      - alert: ContainerRestartLoop
+        expr: changes(container_start_time_seconds{name=~"aurevia-sre-.*"}[15m]) > 2
+        for: 1m
+        labels: { severity: warning, team: platform }
+        annotations:
+          summary: "Container {{ $labels.name }} restarted more than twice in 15m"
+          runbook_url: "docs/runbooks.md#containerrestartloop"

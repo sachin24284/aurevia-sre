@@ -1,0 +1,240 @@
+name: aurevia-sre
+
+x-svc: &svc
+  build:
+    context: ./services
+  restart: unless-stopped
+  environment: &svc-env
+    OTLP_ENDPOINT: http://tempo:4318
+    DATABASE_URL: postgresql://aurevia:${POSTGRES_PASSWORD:-aurevia}@postgres:5432/aurevia
+    REDIS_URL: redis://redis:6379/0
+    FRAUD_URL: http://fraud:8001
+
+services:
+  # ------------------------------------------------------------ the product: Aurevia
+  gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports: ["8080:8080"]
+    depends_on: [payments]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  payments:
+    <<: *svc
+    build:
+      context: ./services
+      args: { MODULE: payments.app }
+    environment:
+      <<: *svc-env
+      SERVICE_NAME: payments
+      PORT: "8000"
+    ports: ["127.0.0.1:8000:8000"] # direct access for chaos drills/tests
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      fraud: { condition: service_started }
+
+  fraud:
+    <<: *svc
+    build:
+      context: ./services
+      args: { MODULE: fraud.app }
+    environment:
+      <<: *svc-env
+      SERVICE_NAME: fraud
+      PORT: "8001"
+    ports: ["127.0.0.1:8001:8001"]
+
+  ledger:
+    <<: *svc
+    build:
+      context: ./services
+      args: { MODULE: ledger.worker }
+    environment:
+      <<: *svc-env
+      SERVICE_NAME: ledger
+      PORT: "8002"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aurevia
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aurevia}
+      POSTGRES_DB: aurevia
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aurevia -d aurevia"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  loadgen:
+    build: ./loadgen
+    restart: unless-stopped
+    environment:
+      TARGET: http://gateway:8080
+      RPS: "${LOAD_RPS:-10}"
+    depends_on: [gateway]
+
+  # ------------------------------------------------------------ metrics (Prometheus stack)
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports: ["9090:9090"]
+    depends_on: [alertmanager]
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    ports: ["9093:9093"]
+    depends_on: [alert-sink]
+
+  alert-sink:
+    build: ./tools/alert-sink
+    restart: unless-stopped
+    ports: ["5001:5001"]
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    restart: unless-stopped
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    restart: unless-stopped
+    privileged: true
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_NAME: postgresql://aurevia:${POSTGRES_PASSWORD:-aurevia}@postgres:5432/aurevia?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.62.0
+    restart: unless-stopped
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    depends_on:
+      redis: { condition: service_healthy }
+
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter:1.3.0
+    restart: unless-stopped
+    command: ["--nginx.scrape-uri=http://gateway:8081/stub_status"]
+    depends_on: [gateway]
+
+  blackbox:
+    image: prom/blackbox-exporter:v0.25.0
+    restart: unless-stopped
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+
+  # ------------------------------------------------------------ logs (Loki + Promtail)
+  loki:
+    image: grafana/loki:3.2.0
+    restart: unless-stopped
+    user: "0"
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+
+  promtail:
+    image: grafana/promtail:3.2.0
+    restart: unless-stopped
+    command: ["-config.file=/etc/promtail/promtail.yml"]
+    volumes:
+      - ./promtail/promtail.yml:/etc/promtail/promtail.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [loki]
+
+  # ------------------------------------------------------------ traces (Tempo)
+  tempo:
+    image: grafana/tempo:2.6.1
+    restart: unless-stopped
+    user: "0"
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    volumes:
+      - ./tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo-data:/var/tempo
+
+  # ------------------------------------------------------------ dashboards
+  grafana:
+    image: grafana/grafana:11.3.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/slo-overview.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["3000:3000"]
+    depends_on: [prometheus, loki, tempo]
+
+  # ------------------------------------------------------------ on-demand tools
+  k6:
+    image: grafana/k6:0.54.0
+    profiles: [loadtest]
+    command: ["run", "/scripts/k6-payments.js"]
+    environment:
+      TARGET: http://gateway:8080
+    volumes:
+      - ./loadtest:/scripts:ro
+    depends_on: [gateway]
+
+volumes:
+  postgres-data:
+  redis-data:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+  loki-data:
+  tempo-data:

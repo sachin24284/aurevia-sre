@@ -1,0 +1,60 @@
+global:
+  resolve_timeout: 5m
+
+# Replace the webhook receivers below with real integrations in production, e.g.:
+#   slack_configs:      [{ api_url_file: /etc/alertmanager/secrets/slack_url, channel: "#payments-alerts" }]
+#   pagerduty_configs:  [{ routing_key_file: /etc/alertmanager/secrets/pd_key }]
+
+route:
+  receiver: ticket-queue
+  group_by: [alertname, team]
+  group_wait: 5s # demo-friendly; use 30s in production
+  group_interval: 30s
+  repeat_interval: 2h
+  routes:
+    - matchers: [alertname="Watchdog"]
+      receiver: "null"
+    # Customer-impacting: page the on-call
+    - matchers: [severity=~"page|critical"]
+      receiver: oncall-pager
+      repeat_interval: 30m
+    # Needs attention during the day: chat
+    - matchers: [severity="warning"]
+      receiver: team-chat
+    # Slow burns and capacity: tickets, silent out of hours
+    - matchers: [severity="ticket"]
+      receiver: ticket-queue
+      mute_time_intervals: [out-of-hours]
+
+inhibit_rules:
+  # A dead dependency explains its own symptoms: do not page twice.
+  - source_matchers: [alertname="InstanceDown"]
+    target_matchers: [severity=~"warning|page"]
+    equal: [team]
+  # The fast burn already pages; suppress the slow-burn ticket for the same SLO.
+  - source_matchers: [severity="page"]
+    target_matchers: [severity="ticket"]
+    equal: [slo]
+
+time_intervals:
+  - name: out-of-hours
+    time_intervals:
+      - weekdays: ["saturday", "sunday"]
+      - times:
+          - { start_time: "18:00", end_time: "24:00" }
+          - { start_time: "00:00", end_time: "09:00" }
+
+receivers:
+  - name: "null"
+  - name: oncall-pager
+    webhook_configs:
+      - url: http://alert-sink:5001/alert/pager
+        send_resolved: true
+  - name: team-chat
+    webhook_configs:
+      - url: http://alert-sink:5001/alert/chat
+        send_resolved: true
+  - name: ticket-queue
+    webhook_configs:
+      - url: http://alert-sink:5001/alert/ticket
+        send_resolved: true

@@ -1,0 +1,173 @@
+# Run: promtool test rules prometheus/tests/rules_test.yml
+rule_files:
+  - ../rules/recording.yml
+  - ../rules/alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: payments instance down pages after 1m
+    interval: 1m
+    input_series:
+      - series: 'up{job="payments",instance="payments:8000"}'
+        values: "1 1 1 0 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: InstanceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: payments
+              job: payments
+              instance: "payments:8000"
+            exp_annotations:
+              summary: "payments instance payments:8000 is down"
+              runbook_url: "docs/runbooks.md#instancedown"
+      - eval_time: 2m
+        alertname: InstanceDown
+        exp_alerts: []
+
+  - name: availability SLO fast burn fires on sustained 50 percent 5xx
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="payments",route="/v1/payments",method="POST",code="201"}'
+        values: "0+10x90"
+      - series: 'http_requests_total{job="payments",route="/v1/payments",method="POST",code="503"}'
+        values: "0+10x90"
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: PaymentsAvailabilityFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              team: payments
+              slo: payments-availability
+            exp_annotations:
+              summary: "Availability SLO (99.9%) burning 14.4x too fast: 2% of the monthly budget gone in 1h"
+              runbook_url: "docs/runbooks.md#sloburn"
+      - eval_time: 12m
+        alertname: PaymentsHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: payments
+            exp_annotations:
+              summary: "payments 5xx ratio above 5% for 1m"
+              runbook_url: "docs/runbooks.md#paymentshigherrorrate"
+
+  - name: healthy traffic stays silent
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="payments",route="/v1/payments",method="POST",code="201"}'
+        values: "0+100x90"
+      - series: 'http_requests_total{job="payments",route="/v1/payments",method="POST",code="503"}'
+        values: "0+0x90"
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: PaymentsAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: PaymentsHighErrorRate
+        exp_alerts: []
+
+  - name: latency SLO fast burn when half the requests exceed 500ms
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="payments",route="/v1/payments",le="0.5"}'
+        values: "0+5x90"
+      - series: 'http_request_duration_seconds_count{job="payments",route="/v1/payments"}'
+        values: "0+10x90"
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: PaymentsLatencyFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              team: payments
+              slo: payments-latency
+            exp_annotations:
+              summary: "Latency SLO (99% under 500ms) burning 14.4x too fast"
+              runbook_url: "docs/runbooks.md#sloburn"
+
+  - name: approval rate low when 30 percent of payments are declined
+    interval: 1m
+    input_series:
+      - series: 'payments_total{job="payments",status="approved"}'
+        values: "0+7x40"
+      - series: 'payments_total{job="payments",status="declined"}'
+        values: "0+3x40"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PaymentApprovalRateLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: payments
+            exp_annotations:
+              summary: "Payment approval rate below 85% for 10m (fraud rules too aggressive or bad traffic)"
+              runbook_url: "docs/runbooks.md#paymentapprovalratelow"
+
+  - name: normal approval rate stays silent
+    interval: 1m
+    input_series:
+      - series: 'payments_total{job="payments",status="approved"}'
+        values: "0+95x40"
+      - series: 'payments_total{job="payments",status="declined"}'
+        values: "0+5x40"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PaymentApprovalRateLow
+        exp_alerts: []
+
+  - name: ledger lag alert
+    interval: 1m
+    input_series:
+      - series: 'ledger_queue_depth{job="ledger",instance="ledger:8002"}'
+        values: "0 0 500x10"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: LedgerLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: payments
+              job: ledger
+              instance: "ledger:8002"
+            exp_annotations:
+              summary: "Ledger consumer lag above 100 events (money movements not yet booked)"
+              runbook_url: "docs/runbooks.md#ledgerlaghigh"
+
+  - name: dependency errors name the failing dependency
+    interval: 1m
+    input_series:
+      - series: 'dependency_errors_total{job="payments",dep="fraud"}'
+        values: "0+30x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DependencyErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: payments
+              dep: fraud
+            exp_annotations:
+              summary: "payments sees errors calling fraud"
+              runbook_url: "docs/runbooks.md#dependencyerrors"
+
+  - name: postgres down is critical for platform team
+    interval: 1m
+    input_series:
+      - series: 'pg_up{job="postgres",instance="postgres-exporter:9187"}'
+        values: "1 1 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PostgresDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: platform
+              job: postgres
+              instance: "postgres-exporter:9187"
+            exp_annotations:
+              summary: "PostgreSQL is unreachable"
+              runbook_url: "docs/runbooks.md#postgresdown"

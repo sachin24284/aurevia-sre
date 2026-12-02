@@ -1,0 +1,56 @@
+# SLI recording rules (SLO-as-code). Budgets: availability 99.9% (0.001), latency 99% under 500ms (0.01).
+# Availability SLI: share of POST /v1/payments that did NOT return 5xx (402 declines are business outcomes).
+# Latency SLI: share of POST /v1/payments slower than 500ms (the le="0.5" histogram bucket).
+groups:
+  - name: sli_payments_availability
+    rules:
+      - record: slo:payments_availability:error_ratio_rate5m
+        expr: |
+          sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[5m]))
+          / sum(rate(http_requests_total{job="payments",route="/v1/payments"}[5m]))
+      - record: slo:payments_availability:error_ratio_rate30m
+        expr: |
+          sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[30m]))
+          / sum(rate(http_requests_total{job="payments",route="/v1/payments"}[30m]))
+      - record: slo:payments_availability:error_ratio_rate1h
+        expr: |
+          sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[1h]))
+          / sum(rate(http_requests_total{job="payments",route="/v1/payments"}[1h]))
+      - record: slo:payments_availability:error_ratio_rate6h
+        expr: |
+          sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[6h]))
+          / sum(rate(http_requests_total{job="payments",route="/v1/payments"}[6h]))
+
+  - name: sli_payments_latency
+    rules:
+      - record: slo:payments_latency:slow_ratio_rate5m
+        expr: |
+          1 - sum(rate(http_request_duration_seconds_bucket{job="payments",route="/v1/payments",le="0.5"}[5m]))
+          / sum(rate(http_request_duration_seconds_count{job="payments",route="/v1/payments"}[5m]))
+      - record: slo:payments_latency:slow_ratio_rate30m
+        expr: |
+          1 - sum(rate(http_request_duration_seconds_bucket{job="payments",route="/v1/payments",le="0.5"}[30m]))
+          / sum(rate(http_request_duration_seconds_count{job="payments",route="/v1/payments"}[30m]))
+      - record: slo:payments_latency:slow_ratio_rate1h
+        expr: |
+          1 - sum(rate(http_request_duration_seconds_bucket{job="payments",route="/v1/payments",le="0.5"}[1h]))
+          / sum(rate(http_request_duration_seconds_count{job="payments",route="/v1/payments"}[1h]))
+      - record: slo:payments_latency:slow_ratio_rate6h
+        expr: |
+          1 - sum(rate(http_request_duration_seconds_bucket{job="payments",route="/v1/payments",le="0.5"}[6h]))
+          / sum(rate(http_request_duration_seconds_count{job="payments",route="/v1/payments"}[6h]))
+
+  - name: payments_business
+    rules:
+      - record: aurevia:payments_rate:5m
+        expr: sum by (status) (rate(payments_total{job="payments"}[5m]))
+      - record: aurevia:approval_ratio:10m
+        expr: |
+          sum(rate(payments_total{job="payments",status="approved"}[10m]))
+          / sum(rate(payments_total{job="payments",status=~"approved|declined"}[10m]))
+      - record: aurevia:payment_p95_seconds:5m
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(payment_duration_seconds_bucket{job="payments",status="approved"}[5m])))
+      - record: aurevia:dependency_p95_seconds:5m
+        expr: |
+          histogram_quantile(0.95, sum by (dep, le) (rate(dependency_duration_seconds_bucket{job="payments"}[5m])))
