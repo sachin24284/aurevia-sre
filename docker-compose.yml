@@ -34,6 +34,7 @@ services:
       <<: *svc-env
       SERVICE_NAME: payments
       PORT: "8000"
+      PG_POOL_MAX_CONN: "20"
     ports: ["127.0.0.1:8000:8000"] # direct access for chaos drills/tests
     depends_on:
       postgres: { condition: service_healthy }

@@ -1,4 +1,5 @@
 """Persistence + messaging adapters. Real backends (Postgres, Redis) and in-memory fakes for tests/dev."""
+import os
 import threading
 import time
 
@@ -12,17 +13,34 @@ class PgStore:
     def __init__(self, dsn):
         import psycopg2.errors  # imported lazily: tests do not need the driver
         import psycopg2.pool
-        self.pool = psycopg2.pool.ThreadedConnectionPool(1, 10, dsn, connect_timeout=3)
+        max_connections = int(os.getenv("PG_POOL_MAX_CONN", "10"))
+        self.pool = psycopg2.pool.ThreadedConnectionPool(1, max_connections, dsn, connect_timeout=3)
+        self._pool_slots = threading.BoundedSemaphore(max_connections)
         self._errors = psycopg2.errors
 
+    def _getconn(self):
+        if not self._pool_slots.acquire(timeout=1):
+            raise TimeoutError("connection pool exhausted")
+        try:
+            return self.pool.getconn()
+        except BaseException:
+            self._pool_slots.release()
+            raise
+
+    def _putconn(self, conn):
+        try:
+            self.pool.putconn(conn)
+        finally:
+            self._pool_slots.release()
+
     def _run(self, sql, args=(), fetch=False):
-        conn = self.pool.getconn()
+        conn = self._getconn()
         try:
             with conn, conn.cursor() as cur:
                 cur.execute(sql, args)
                 return cur.fetchall() if fetch else None
         finally:
-            self.pool.putconn(conn)
+            self._putconn(conn)
 
     def ready(self):
         self._run("SELECT 1")
@@ -54,7 +72,7 @@ class PgStore:
         return dict(zip(("id", "idempotency_key", "from_account", "to_account", "amount_cents", "currency", "status"), r))
 
     def insert_ledger(self, payment_id, entries):
-        conn = self.pool.getconn()
+        conn = self._getconn()
         try:
             with conn, conn.cursor() as cur:
                 for e in entries:
@@ -62,7 +80,7 @@ class PgStore:
                                 "VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                                 (payment_id, e["account"], e["direction"], e["amount_cents"], e["currency"]))
         finally:
-            self.pool.putconn(conn)
+            self._putconn(conn)
 
 
 class MemoryStore:
