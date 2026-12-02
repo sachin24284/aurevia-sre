@@ -249,19 +249,19 @@ spec:
     rules:
     - record: slo:payments_availability:error_ratio_rate5m
       expr: |
-        sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[5m]))
+        (sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[5m])) or vector(0))
         / sum(rate(http_requests_total{job="payments",route="/v1/payments"}[5m]))
     - record: slo:payments_availability:error_ratio_rate30m
       expr: |
-        sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[30m]))
+        (sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[30m])) or vector(0))
         / sum(rate(http_requests_total{job="payments",route="/v1/payments"}[30m]))
     - record: slo:payments_availability:error_ratio_rate1h
       expr: |
-        sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[1h]))
+        (sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[1h])) or vector(0))
         / sum(rate(http_requests_total{job="payments",route="/v1/payments"}[1h]))
     - record: slo:payments_availability:error_ratio_rate6h
       expr: |
-        sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[6h]))
+        (sum(rate(http_requests_total{job="payments",route="/v1/payments",code=~"5.."}[6h])) or vector(0))
         / sum(rate(http_requests_total{job="payments",route="/v1/payments"}[6h]))
   - name: sli_payments_latency
     rules:

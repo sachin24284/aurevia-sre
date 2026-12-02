@@ -70,6 +70,18 @@ tests:
         alertname: PaymentsHighErrorRate
         exp_alerts: []
 
+  - name: healthy traffic records zero availability errors without 5xx series
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="payments",route="/v1/payments",method="POST",code="201"}'
+        values: "0+10x10"
+    promql_expr_test:
+      - expr: slo:payments_availability:error_ratio_rate5m
+        eval_time: 6m
+        exp_samples:
+          - labels: '{__name__="slo:payments_availability:error_ratio_rate5m"}'
+            value: 0
+
   - name: latency SLO fast burn when half the requests exceed 500ms
     interval: 1m
     input_series:
