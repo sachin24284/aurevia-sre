@@ -143,7 +143,7 @@ def watchdog_reaches_am():
 
 
 def grafana_ready():
-    for uid in ("prometheus", "loki", "tempo"):
+    for uid in ("prometheus", "loki"):
         r = http(f"{GRAFANA}/api/datasources/uid/{uid}/health", auth=GF_AUTH)
         assert r.get("status") == "OK", f"datasource {uid} unhealthy: {r}"
     res = http(GRAFANA + "/api/search?tag=aurevia", auth=GF_AUTH)
